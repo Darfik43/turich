@@ -188,12 +188,16 @@
   .m .slot.win .who { color: var(--muted); }
   .m .slot.win .who::before { content: "→ "; color: var(--gold); }
   .m .slot.seed .who { color: var(--text); font-weight: 700; }
-  .m .slot.team { box-shadow: inset 3px 0 0 var(--tc); }
-  .m .slot.team .who { color: var(--text); font-weight: 600; }
+  .m .slot.known { box-shadow: inset 3px 0 0 var(--tc); }
+  .m .slot.known .who { color: var(--text); font-weight: 600; }
   .m .slot.won .who { color: var(--gold-2); font-weight: 700; }
   .m .slot.won .sc { color: var(--text); font-weight: 700; }
   .m .slot.lost .who { color: var(--dim); font-weight: 400; }
   .po-list { margin-top: 16px; }
+  .matches .more { display: none; }
+  .matches .more.open { display: block; }
+  .more-btn { display: block; width: 100%; padding: 12px 16px; background: var(--bar); border: 0; border-top: 1px solid var(--line); color: var(--gold-2); font: 500 13px var(--head); text-transform: uppercase; letter-spacing: .06em; cursor: pointer; }
+  .more-btn:hover { background: var(--panel-2); }
   .po-list .mwhen b { white-space: nowrap; }
   .mteams .tbd { color: var(--dim); font-style: italic; }
   .m.gf { border-color: var(--gold); }
@@ -586,6 +590,7 @@ const fmtDay = d => d ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "
 const fmtWd  = d => d ? d.toLocaleDateString("ru-RU", { weekday: "short", timeZone: "Europe/Moscow" }) + ", " + d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow" }) + " МСК" : "";
 const byTime = (x, y) => (x.time ? x.time.getTime() : Infinity) - (y.time ? y.time.getTime() : Infinity);
 
+let showAllDone = false;   // список сыгранных матчей группы: по умолчанию последние 4
 function renderGroup(games) {
   const seenPairs = new Set(games.map(g => g.key));
   const stat = TEAMS.map((t, i) => ({ i, p: 0, w: 0, l: 0 }));
@@ -631,7 +636,9 @@ function renderGroup(games) {
   document.getElementById("m-count").textContent = `сыграно ${played} из ${total}`;
   document.getElementById("matches").innerHTML =
     (upcoming.length ? `<div class="mgroup">Назначены</div>` + upcoming.map(row).join("") : "") +
-    (done.length ? `<div class="mgroup">Сыграны</div>` + done.map(row).join("") : "") +
+    (done.length ? `<div class="mgroup">Сыграны</div>` + done.slice(0, 4).map(row).join("") +
+      (done.length > 4 ? `<div class="more ${showAllDone ? "open" : ""}">${done.slice(4).map(row).join("")}</div>
+        <button class="more-btn" onclick="showAllDone = !showAllDone; this.previousElementSibling.classList.toggle('open', showAllDone); this.textContent = showAllDone ? 'Свернуть' : 'Показать все · ${done.length}'">${showAllDone ? "Свернуть" : "Показать все · " + done.length}</button>` : "") : "") +
     (!games.length ? `<div class="mempty">Пока ни один матч не назначен. Как только команды договорятся о времени, игра появится здесь.</div>` : "") +
     (notSet.length ? `<div class="mgroup">Ещё не назначены · ${notSet.length}</div>
        <div class="pending">${notSet.map(([i, j]) => `<span>${esc(tname(i))} – ${esc(tname(j))}</span>`).join("")}</div>` : "");
@@ -705,7 +712,7 @@ function renderBracket(seeds, events) {
     if (t === null) return `<div class="slot ${kind}"><span class="who">${esc(hint)}</span><span class="sc">–</span></div>`;
     const st = m.win === null ? "" : m.win === t ? "won" : "lost";
     const sc = m.win === null ? "–" : m.score ? (m.win === t ? m.score[0] : m.score[1]) : (m.win === t ? "✓" : "");
-    return `<div class="slot team ${st}" style="--tc:${TEAM_COLORS[t]}" title="${esc(hint)}"><span class="who">${esc(tname(t))}</span><span class="sc">${sc}</span></div>`;
+    return `<div class="slot known ${st}" style="--tc:${TEAM_COLORS[t]}" title="${esc(hint)}"><span class="who">${esc(tname(t))}</span><span class="sc">${sc}</span></div>`;
   };
   const box = m => `<div class="m ${m.gf ? "gf" : ""}" style="left:${m.x + OX}px;top:${m.y}px">
       <div class="label"><span><b>${m.id}</b> · ${m.t}</span><span>${m.win === null && m.time ? fmtShort(m.time) : m.bo}</span></div>
