@@ -188,6 +188,14 @@
   .m .slot.win .who { color: var(--muted); }
   .m .slot.win .who::before { content: "→ "; color: var(--gold); }
   .m .slot.seed .who { color: var(--text); font-weight: 700; }
+  .m .slot.team { box-shadow: inset 3px 0 0 var(--tc); }
+  .m .slot.team .who { color: var(--text); font-weight: 600; }
+  .m .slot.won .who { color: var(--gold-2); font-weight: 700; }
+  .m .slot.won .sc { color: var(--text); font-weight: 700; }
+  .m .slot.lost .who { color: var(--dim); font-weight: 400; }
+  .po-list { margin-top: 16px; }
+  .po-list .mwhen b { white-space: nowrap; }
+  .mteams .tbd { color: var(--dim); font-style: italic; }
   .m.gf { border-color: var(--gold); }
   .m.gf .label { color: var(--gold-2); }
   .champ { position: absolute; width: 220px; text-align: center; font-family: var(--head); text-transform: uppercase; letter-spacing: .06em; font-size: 16px; color: var(--gold-2); }
@@ -352,6 +360,11 @@
       <div class="bk-scroll"><div class="bk" id="bk"></div></div>
       <div class="bk-hint">Сетку можно листать вправо →</div>
     </div>
+
+    <div class="panel matches po-list">
+      <div class="panel-title">Матчи плей-офф<span>все Bo3</span></div>
+      <div id="po-matches"></div>
+    </div>
   </div>
 </section>
 
@@ -444,6 +457,12 @@ const MATCHES = [
   { a: 2, b: 5, time: "2026-11-19 21:00+03:00" },           // BetBoomers vs Buyback$treet Boy$
 ];
 
+/* Переигровки за место при равенстве очков. В очки не идут, только решают,
+   кто выше в таблице (сильнее личной встречи). Номера команд 1–7. */
+const TIEBREAKS = [
+  { a: 2, b: 7, win: 7, note: "Переигровка за 4-е место" },   // BetBoomers vs Flush Royal — Flush Royal
+];
+
 /* ===================== дальше — отрисовка ===================== */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -513,8 +532,21 @@ function formEvents(csv) {
   const out = [];
   rows.forEach((r, n) => {
     const [ts, match, when, winner] = r;
+    const po = String(match).match(/^[МM]([1-8]) ·/);
+    if (po) {                                         // плей-офф: М1–М8, участников знает сетка
+      const ev = { order: (sheetDate(ts) || new Date(0)).getTime() + n / 1000, po: "М" + po[1], time: when ? sheetDate(when) : null };
+      if (winner === "Отменить результат") ev.cancel = true;
+      else if (winner && winner !== "Ещё не сыгран") {
+        ev.win = idx(winner);
+        if (ev.win < 0) return console.warn("Форма: не узнал победителя", r);
+        const sc = String(r[4] || "").match(/^(\d)\s*:\s*(\d)/);
+        ev.score = sc ? [+sc[1], +sc[2]] : null;
+      }
+      out.push(ev);
+      return;
+    }
     const g = String(match).match(/^Группа · (.+) – (.+)$/);
-    if (!g) return;                                   // матчи плей-офф (М1–М8) подключим позже
+    if (!g) return;
     const a = idx(g[1]), b = idx(g[2]);
     if (a < 0 || b < 0 || a === b) return console.warn("Форма: не узнал пару", r);
     const ev = { order: (sheetDate(ts) || new Date(0)).getTime() + n / 1000, a, b, time: when ? sheetDate(when) : null };
@@ -539,7 +571,7 @@ function mergeGames(events) {
     manual.push(ev);
   });
   const byKey = new Map();
-  [...manual, ...events].sort((x, y) => x.order - y.order).forEach(ev => {
+  [...manual, ...events.filter(ev => !ev.po)].sort((x, y) => x.order - y.order).forEach(ev => {
     const key = pairKey(ev.a, ev.b);
     const g = byKey.get(key) || { a: ev.a, b: ev.b, key, time: null, win: null };
     if (ev.time) g.time = ev.time;
@@ -564,8 +596,15 @@ function renderGroup(games) {
     stat[g.win].p++; stat[g.win].w++; stat[lose].p++; stat[lose].l++;
     h2h[g.win + "-" + lose] = "w"; h2h[lose + "-" + g.win] = "l";
   });
-  const order = [...stat].sort((x, y) =>
-    y.w - x.w || x.l - y.l || (h2h[x.i + "-" + y.i] === "w" ? -1 : h2h[y.i + "-" + x.i] === "w" ? 1 : 0) || x.i - y.i);
+  const tb = {};
+  const tbGames = TIEBREAKS.filter(t => t.win === t.a || t.win === t.b).map(t => {
+    const a = t.a - 1, b = t.b - 1, w = t.win - 1, l = w === a ? b : a;
+    tb[w + "-" + l] = true;
+    return { a, b, win: w, time: t.time ? parseTime(t.time) : null, note: t.note || "Переигровка" };
+  });
+  const cmp = (m, x, y) => m[x.i + "-" + y.i] ? -1 : m[y.i + "-" + x.i] ? 1 : 0;
+  const h2hW = {}; Object.keys(h2h).forEach(k => { if (h2h[k] === "w") h2hW[k] = true; });
+  const order = [...stat].sort((x, y) => y.w - x.w || x.l - y.l || cmp(tb, x, y) || cmp(h2hW, x, y) || x.i - y.i);
   const anyPlayed = stat.some(s => s.p > 0);
 
   document.getElementById("standings").innerHTML = order.map((s, pos) => {
@@ -575,11 +614,11 @@ function renderGroup(games) {
   }).join("");
 
   const upcoming = games.filter(g => g.win === null).sort(byTime);
-  const done = games.filter(g => g.win !== null).sort((x, y) => byTime(y, x));
+  const done = [...tbGames, ...games.filter(g => g.win !== null).sort((x, y) => byTime(y, x))];
   const row = g => {
     const cls = i => g.win === null ? "" : g.win === i ? "w" : "l";
     return `<div class="mrow ${g.win === null ? "up" : ""}">
-      <div class="mwhen"><b>${fmtDay(g.time)}</b>${fmtWd(g.time)}</div>
+      <div class="mwhen">${g.note ? `<b>${esc(g.note)}</b>${g.time ? fmtDay(g.time) : ""}` : `<b>${fmtDay(g.time)}</b>${fmtWd(g.time)}`}</div>
       <div class="mteams"><span class="a ${cls(g.a)}">${esc(tname(g.a))}</span>
         <span class="vs">${g.win === null ? "vs" : g.win === g.a ? "1 : 0" : "0 : 1"}</span>
         <span class="${cls(g.b)}">${esc(tname(g.b))}</span></div>
@@ -588,7 +627,8 @@ function renderGroup(games) {
   const notSet = [];
   for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) if (!seenPairs.has(pairKey(i, j))) notSet.push([i, j]);
   const total = N * (N - 1) / 2;
-  document.getElementById("m-count").textContent = `сыграно ${done.length} из ${total}`;
+  const played = games.filter(g => g.win !== null).length;
+  document.getElementById("m-count").textContent = `сыграно ${played} из ${total}`;
   document.getElementById("matches").innerHTML =
     (upcoming.length ? `<div class="mgroup">Назначены</div>` + upcoming.map(row).join("") : "") +
     (done.length ? `<div class="mgroup">Сыграны</div>` + done.map(row).join("") : "") +
@@ -605,21 +645,14 @@ function renderGroup(games) {
       if (key in sched) return `<td class="sch">${sched[key] ? sched[key].toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", timeZone: "Europe/Moscow" }) : "назн."}</td>`;
       return `<td class="e">·</td>`;
     }).join("")}</tr>`).join("") + `</tbody>`;
+
+  // места для посева в плей-офф — только когда сыграны все матчи группы
+  return played === total ? order.map(s => s.i) : null;
 }
 
-// сначала рисуем то, что есть в MATCHES, затем подмешиваем ответы формы
-renderGroup(mergeGames([]));
-(async () => {
-  try {
-    const csv = FORM_TEST_CSV ?? await (await fetch(`https://docs.google.com/spreadsheets/d/${FORM_SHEET_ID}/gviz/tq?tqx=out:csv&t=${Date.now()}`)).text();
-    if (!/^"?Timestamp/i.test(csv.trim())) throw new Error("таблица ответов недоступна");
-    renderGroup(mergeGames(formEvents(csv)));
-  } catch (e) { console.warn("Ответы формы не загрузились, показываю только MATCHES:", e.message); }
-})();
-
 // ---------------- плей-офф ----------------
-/* Сетка плей-офф. Когда станут известны участники, впиши название команды
-   вместо подсказки в who, а счёт — в sc. */
+/* Сетка плей-офф заполняется сама: участники — из мест группы и результатов прошлых матчей,
+   время и счёт — из ответов формы (пункты «М1 · …» – «М8 · …»). Правок в коде не нужно. */
 const PLAYOFF = [
   { id: "М1", t: "Полуфинал ВС", bo: "Bo3", x: 0,   y: 34,  s: [["1 место группы", "seed"], ["4 место группы", "seed"]] },
   { id: "М2", t: "Полуфинал ВС", bo: "Bo3", x: 0,   y: 150, s: [["2 место группы", "seed"], ["3 место группы", "seed"]] },
@@ -630,7 +663,36 @@ const PLAYOFF = [
   { id: "М7", t: "Финал НС",     bo: "Bo3", x: 540, y: 380, s: [["Проигравший М5", "lose"], ["Победитель М6", "win"]] },
   { id: "М8", t: "Гранд-финал",  bo: "Bo3", x: 810, y: 236, gf: true, s: [["Победитель М5 · ВС", "win"], ["Победитель М7 · НС", "win"]] },
 ];
-(function renderBracket() {
+// откуда берутся участники: место группы (0 = первое) или победитель/проигравший матча
+const PO_SRC = {
+  "М1": [["seed", 0], ["seed", 3]], "М2": [["seed", 1], ["seed", 2]],
+  "М3": [["lose", "М1"], ["seed", 4]], "М4": [["lose", "М2"], ["seed", 5]],
+  "М5": [["win", "М1"], ["win", "М2"]], "М6": [["win", "М3"], ["win", "М4"]],
+  "М7": [["lose", "М5"], ["win", "М6"]], "М8": [["win", "М5"], ["win", "М7"]],
+};
+// ответы формы по М1–М8 -> время и результат; участники -> из посева и прошлых матчей
+function resolvePlayoff(seeds, events) {
+  const res = {};
+  events.filter(ev => ev.po).sort((x, y) => x.order - y.order).forEach(ev => {
+    const r = res[ev.po] || (res[ev.po] = { time: null, win: null, score: null });
+    if (ev.time) r.time = ev.time;
+    if (ev.cancel) { r.win = null; r.score = null; }
+    if (ev.win !== undefined) { r.win = ev.win; r.score = ev.score; }
+  });
+  const M = {};
+  PLAYOFF.forEach(m => {
+    const r = res[m.id] || { time: null, win: null, score: null };
+    const teams = PO_SRC[m.id].map(([k, v]) => k === "seed" ? (seeds ? seeds[v] : null) : (M[v] ? (k === "win" ? M[v].win : M[v].lose) : null));
+    let win = r.win;
+    if (win !== null && !teams.includes(win)) { if (teams[0] !== null && teams[1] !== null) console.warn(m.id + ": победитель из формы не участвует в матче"); win = null; }
+    const lose = win === null ? null : teams[0] === win ? teams[1] : teams[0];
+    M[m.id] = { ...m, teams, time: r.time, win, lose, score: win === null ? null : r.score };
+  });
+  return M;
+}
+
+function renderBracket(seeds, events) {
+  const M = resolvePlayoff(seeds, events);
   const OX = 30; // отступ слева под линии проигравших
   const win = "M220 81 H245 V135 H270 M220 197 H245 V169 H270" +       // М1,М2 -> М5
               " M220 369 H245 V423 H270 M220 485 H245 V457 H270" +      // М3,М4 -> М6
@@ -638,10 +700,18 @@ const PLAYOFF = [
               " M490 139 H785 V279 H810 M760 427 H785 V313 H810";       // М5,М7 -> гранд-финал
   const lose = "M0 81 H-20 V365 H0 M0 197 H-10 V481 H0" +              // М1 -> М3, М2 -> М4
                " M400 186 V210 H525 V423 H540";                         // М5 -> М7
+  const slot = (m, n) => {
+    const [hint, kind] = m.s[n], t = m.teams[n];
+    if (t === null) return `<div class="slot ${kind}"><span class="who">${esc(hint)}</span><span class="sc">–</span></div>`;
+    const st = m.win === null ? "" : m.win === t ? "won" : "lost";
+    const sc = m.win === null ? "–" : m.score ? (m.win === t ? m.score[0] : m.score[1]) : (m.win === t ? "✓" : "");
+    return `<div class="slot team ${st}" style="--tc:${TEAM_COLORS[t]}" title="${esc(hint)}"><span class="who">${esc(tname(t))}</span><span class="sc">${sc}</span></div>`;
+  };
   const box = m => `<div class="m ${m.gf ? "gf" : ""}" style="left:${m.x + OX}px;top:${m.y}px">
-      <div class="label"><span><b>${m.id}</b> · ${m.t}</span><span>${m.bo}</span></div>
-      ${m.s.map(([who, kind, sc]) => `<div class="slot ${kind}"><span class="who">${esc(who)}</span><span class="sc">${sc ?? "–"}</span></div>`).join("")}
+      <div class="label"><span><b>${m.id}</b> · ${m.t}</span><span>${m.win === null && m.time ? fmtShort(m.time) : m.bo}</span></div>
+      ${slot(m, 0)}${slot(m, 1)}
     </div>`;
+  const champ = M["М8"].win;
   document.getElementById("bk").innerHTML = `
     <svg viewBox="0 0 1080 530" aria-hidden="true">
       <g transform="translate(${OX},0)" fill="none" stroke-width="2">
@@ -651,8 +721,37 @@ const PLAYOFF = [
     </svg>
     <div class="bk-title ub">Верхняя сетка</div>
     <div class="bk-title lb">Нижняя сетка</div>
-    ${PLAYOFF.map(box).join("")}
-    <div class="champ" style="left:${810 + OX}px;top:${236 + 104}px">🏆 Чемпион</div>`;
+    ${PLAYOFF.map(m => box(M[m.id])).join("")}
+    <div class="champ" style="left:${810 + OX}px;top:${236 + 104}px">🏆 ${champ === null ? "Чемпион" : esc(tname(champ))}</div>`;
+
+  // список матчей плей-офф: назначенные и сыгранные
+  const list = PLAYOFF.map(m => M[m.id]).filter(m => m.time || m.win !== null);
+  const up = list.filter(m => m.win === null).sort(byTime), done = list.filter(m => m.win !== null).sort((x, y) => byTime(y, x));
+  const name = (m, n) => m.teams[n] === null ? `<span class="tbd">${esc(m.s[n][0])}</span>` : esc(tname(m.teams[n]));
+  const row = m => {
+    const cls = n => m.win === null || m.teams[n] === null ? "" : m.win === m.teams[n] ? "w" : "l";
+    const mid = m.win === null ? "vs" : m.score ? (m.win === m.teams[0] ? `${m.score[0]} : ${m.score[1]}` : `${m.score[1]} : ${m.score[0]}`) : (m.win === m.teams[0] ? "W : L" : "L : W");
+    return `<div class="mrow ${m.win === null ? "up" : ""}">
+      <div class="mwhen"><b>${m.id} · ${esc(m.t)}</b>${m.time ? fmtDay(m.time) + ", " + fmtWd(m.time) : "время уточняется"}</div>
+      <div class="mteams"><span class="a ${cls(0)}">${name(m, 0)}</span><span class="vs">${mid}</span><span class="${cls(1)}">${name(m, 1)}</span></div>
+    </div>`;
+  };
+  document.getElementById("po-matches").innerHTML =
+    (up.length ? `<div class="mgroup">Назначены</div>` + up.map(row).join("") : "") +
+    (done.length ? `<div class="mgroup">Сыграны</div>` + done.map(row).join("") : "") +
+    (!list.length ? `<div class="mempty">Матчи плей-офф ещё не назначены. Время появится здесь, как только его внесут в форму.</div>` : "");
+}
+const fmtShort = d => d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow" }).replace(",", "");
+
+// сначала рисуем то, что есть в коде, затем подмешиваем ответы формы
+function renderAll(events) { renderBracket(renderGroup(mergeGames(events)), events); }
+renderAll([]);
+(async () => {
+  try {
+    const csv = FORM_TEST_CSV ?? await (await fetch(`https://docs.google.com/spreadsheets/d/${FORM_SHEET_ID}/gviz/tq?tqx=out:csv&t=${Date.now()}`)).text();
+    if (!/^"?Timestamp/i.test(csv.trim())) throw new Error("таблица ответов недоступна");
+    renderAll(formEvents(csv));
+  } catch (e) { console.warn("Ответы формы не загрузились, показываю только данные из кода:", e.message); }
 })();
 
 // ---------------- стримеры ----------------
