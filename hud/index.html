@@ -351,8 +351,41 @@ function standings(games) {
   const st = TEAMS.map((t, i) => ({ i, p: 0, w: 0, l: 0 })), h2h = {};
   games.forEach(g => { if (g.win === null) return; const l = g.win === g.a ? g.b : g.a;
     st[g.win].p++; st[g.win].w++; st[l].p++; st[l].l++; h2h[g.win + "-" + l] = 1; });
-  return st.sort((x, y) => y.w - x.w || x.l - y.l || (h2h[x.i + "-" + y.i] ? -1 : h2h[y.i + "-" + x.i] ? 1 : 0) || x.i - y.i);
+  const tb = {}; TIEBREAKS.forEach(t => { tb[t.win + "-" + (t.win === t.a ? t.b : t.a)] = 1; });
+  const cmp = (m, x, y) => m[x.i + "-" + y.i] ? -1 : m[y.i + "-" + x.i] ? 1 : 0;
+  return st.sort((x, y) => y.w - x.w || x.l - y.l || cmp(tb, x, y) || cmp(h2h, x, y) || x.i - y.i);
 }
+// переигровки за место (как на сайте): в очки не идут, решают порядок при равенстве. Номера команд с 0.
+const TIEBREAKS = [{ a: 1, b: 6, win: 6 }];   // BetBoomers – Flush Royal, победа Flush Royal
+const groupDone = () => GAMES.filter(g => g.win !== null).length === N * (N - 1) / 2;
+
+/* ===== плей-офф: участники — из мест группы и прошлых матчей, время и результат — из формы ===== */
+const PLAYOFF = [
+  { id: "М1", t: "Полуфинал ВС", src: [["seed", 0], ["seed", 3]] }, { id: "М2", t: "Полуфинал ВС", src: [["seed", 1], ["seed", 2]] },
+  { id: "М3", t: "Раунд 1 НС", src: [["lose", "М1"], ["seed", 4]] }, { id: "М4", t: "Раунд 1 НС", src: [["lose", "М2"], ["seed", 5]] },
+  { id: "М5", t: "Финал ВС", src: [["win", "М1"], ["win", "М2"]] }, { id: "М6", t: "Полуфинал НС", src: [["win", "М3"], ["win", "М4"]] },
+  { id: "М7", t: "Финал НС", src: [["lose", "М5"], ["win", "М6"]] }, { id: "М8", t: "Гранд-финал", src: [["win", "М5"], ["win", "М7"]] },
+];
+function playoffFromCSV(csv, seeds) {
+  const idx = name => TEAMS.findIndex(t => t.name === String(name).trim());
+  const res = {};
+  parseCSV(csv).slice(1).filter(r => r[0]).forEach(([ts, match, when, winner, score]) => {
+    const m = String(match).match(/^[МM]([1-8]) ·/); if (!m) return;
+    const r = res["М" + m[1]] || (res["М" + m[1]] = { time: null, win: null, score: null });
+    if (when) r.time = sheetDate(when);
+    if (winner === "Отменить результат") { r.win = null; r.score = null; }
+    else if (winner && winner !== "Ещё не сыгран") { const w = idx(winner); if (w >= 0) { r.win = w; const s = String(score || "").match(/^(\d)\s*:\s*(\d)/); r.score = s ? [+s[1], +s[2]] : null; } }
+  });
+  const M = {};
+  return PLAYOFF.map(p => {
+    const r = res[p.id] || { time: null, win: null, score: null };
+    const [a, b] = p.src.map(([k, v]) => k === "seed" ? (seeds ? seeds[v] : null) : M[v] ? (k === "win" ? M[v].win : M[v].lose) : null);
+    const win = r.win !== null && (r.win === a || r.win === b) ? r.win : null;
+    const g = { po: p.id, t: p.t, key: p.id, a, b, time: r.time, win, score: win === null ? null : r.score, lose: win === null ? null : win === a ? b : a };
+    M[p.id] = g; return g;
+  });
+}
+const poScore = g => g.score ? (g.win === g.a ? g.score.join(" : ") : g.score[1] + " : " + g.score[0]) : g.win === g.a ? "W : L" : "L : W";
 
 /* ===== состояние (хранится в браузере OBS) ===== */
 const KEY = "turich-hud";
@@ -422,27 +455,29 @@ if (params.has("sa")) S.sa = +params.get("sa") || 0;
 if (params.has("sb")) S.sb = +params.get("sb") || 0;
 if (params.has("swap")) S.swap = params.get("swap") === "1";
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
-let GAMES = [];
+let GAMES = [], PO = [];
+const ALL = () => [...PO.filter(g => g.a !== null && g.b !== null), ...GAMES];
 
 /* ===== отрисовка ===== */
 const fmtTime = d => d ? d.toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow" }) + " МСК" : "время уточняется";
 function current() {
-  const g = GAMES.find(x => x.key === S.match);
+  const all = ALL(), g = all.find(x => x.key === S.match);
   if (g) return g;
   const now = Date.now();
-  const up = GAMES.filter(x => x.win === null).sort((x, y) => (x.time?.getTime() ?? 9e15) - (y.time?.getTime() ?? 9e15));
-  return up.find(x => !x.time || x.time.getTime() > now - 3 * 3600e3) || up[0] || GAMES[0] || { a: 0, b: 1, key: "0-1", time: null, win: null };
+  const up = all.filter(x => x.win === null).sort((x, y) => (x.time?.getTime() ?? 9e15) - (y.time?.getTime() ?? 9e15));
+  return up.find(x => !x.time || x.time.getTime() > now - 3 * 3600e3) || up[0] || all[0] || { a: 0, b: 1, key: "0-1", time: null, win: null };
 }
 function sides() { const g = current(); return S.swap ? [g.b, g.a] : [g.a, g.b]; }
 function scores() { return S.swap ? [S.sb, S.sa] : [S.sa, S.sb]; }
 
 function tickerHTML() {
   const st = standings(GAMES).map((s, n) => `<span>${n + 1}. ${esc(TEAMS[s.i].name)} <b>${s.w}</b></span>`).join("");
-  const up = GAMES.filter(g => g.win === null && g.time).sort((x, y) => x.time - y.time).slice(0, 4)
-    .map(g => `<span>${esc(TEAMS[g.a].name)} vs ${esc(TEAMS[g.b].name)} · <b>${fmtTime(g.time)}</b></span>`).join("");
-  const res = GAMES.filter(g => g.win !== null).slice(-4)
-    .map(g => `<span>${esc(TEAMS[g.a].name)} <b>${g.win === g.a ? "1 : 0" : "0 : 1"}</b> ${esc(TEAMS[g.b].name)}</span>`).join("");
-  return `<span><b>ТАБЛИЦА</b></span>${st}${up ? `<span><b>БЛИЖАЙШИЕ МАТЧИ</b></span>${up}` : ""}${res ? `<span><b>РЕЗУЛЬТАТЫ</b></span>${res}` : ""}`;
+  const tag = g => g.po ? `${g.po} · ` : "";
+  const up = ALL().filter(g => g.win === null && g.time).sort((x, y) => x.time - y.time).slice(0, 4)
+    .map(g => `<span>${tag(g)}${esc(TEAMS[g.a].name)} vs ${esc(TEAMS[g.b].name)} · <b>${fmtTime(g.time)}</b></span>`).join("");
+  const poDone = PO.filter(g => g.win !== null), res = (poDone.length ? poDone : GAMES.filter(g => g.win !== null)).slice(-4)
+    .map(g => `<span>${tag(g)}${esc(TEAMS[g.a].name)} <b>${g.po ? poScore(g) : g.win === g.a ? "1 : 0" : "0 : 1"}</b> ${esc(TEAMS[g.b].name)}</span>`).join("");
+  return `<span><b>${groupDone() ? "ИТОГИ ГРУППЫ" : "ТАБЛИЦА"}</b></span>${st}${up ? `<span><b>БЛИЖАЙШИЕ МАТЧИ</b></span>${up}` : ""}${res ? `<span><b>РЕЗУЛЬТАТЫ</b></span>${res}` : ""}`;
 }
 function tableHTML(title) {
   const rows = standings(GAMES).map((s, n) => {
@@ -457,13 +492,15 @@ function sideHTML(i) {
 
 function render() {
   const g = current(), [A, B] = sides(), [sa, sb] = scores();
+  const bo = g.po ? "Bo3" : "Bo1", gTitle = groupDone() ? "Итоги группы" : "Групповой этап";
+  document.getElementById("st-kicker").textContent = g.po ? `Турич · Плей-офф · ${g.po} · ${g.t} · Bo3` : "Турич · Групповой этап · Bo1";
   showScene();
   document.querySelectorAll(".track").forEach(t => { t.innerHTML = tickerHTML(); t.style.setProperty("--dur", Math.max(40, t.textContent.length / 5) + "s"); });
 
   // скоро начнём
-  document.getElementById("st-versus").innerHTML = sideHTML(A) + `<div class="mid"><div class="vs">VS</div><div class="fmt">Bo1</div></div>` + sideHTML(B);
+  document.getElementById("st-versus").innerHTML = sideHTML(A) + `<div class="mid"><div class="vs">VS</div><div class="fmt">${bo}</div></div>` + sideHTML(B);
   // компактная таблица на «Скоро начнём»: команды текущего матча подсвечены
-  document.getElementById("st-table").innerHTML = `<div class="ph">Групповой этап</div>
+  document.getElementById("st-table").innerHTML = `<div class="ph">${gTitle}</div>
     <div class="r hd"><span></span><span>#</span><span></span><span>Команда</span><span>И</span><span>О</span></div>` +
     standings(GAMES).map((s, n) => `<div class="r ${n < 4 ? "ub" : n < 6 ? "lb" : "out"} ${s.i === A || s.i === B ? "hl" : ""}">
       <span class="z"></span><span class="pos">${n + 1}</span><img src="${LOGO(s.i)}" alt=""><span class="nm">${esc(TEAMS[s.i].name)}</span>
@@ -473,7 +510,7 @@ function render() {
   document.getElementById("br-mini").innerHTML =
     `<div class="t"><img src="${LOGO(A)}" alt="">${esc(TEAMS[A].name)}</div><div class="sc">${sa} : ${sb}</div><div class="t"><img src="${LOGO(B)}" alt="">${esc(TEAMS[B].name)}</div>`;
   document.getElementById("br-cam").style.display = S.cam ? "" : "none";
-  document.getElementById("br-table").innerHTML = tableHTML("Групповой этап");
+  document.getElementById("br-table").innerHTML = tableHTML(gTitle);
 
   // итоги
   const winner = g.win !== null ? g.win : sa > sb ? A : sb > sa ? B : null;
@@ -481,7 +518,7 @@ function render() {
     ? `<div class="kicker">Итоги матча</div><div class="name" style="margin-top:40px">${esc(TEAMS[A].name)} ${sa} : ${sb} ${esc(TEAMS[B].name)}</div>`
     : `<div class="kicker">Победитель матча</div><div class="logo"><img src="${LOGO(winner)}" alt=""></div><div class="name">${esc(TEAMS[winner].name)}</div>
        <div class="res">${esc(TEAMS[A].name)} <b>${winner === A ? Math.max(sa, 1) : sa} : ${winner === B ? Math.max(sb, 1) : sb}</b> ${esc(TEAMS[B].name)}</div>`;
-  document.getElementById("en-table").innerHTML = tableHTML("Таблица группы");
+  document.getElementById("en-table").innerHTML = tableHTML(gTitle);
 
   // поверх игры
   const plate = (i, sc, side) => `<img src="${LOGO(i)}" alt=""><div class="nm">${esc(TEAMS[i].name)}</div><div class="sc">${sc}</div><div class="side-tag">${side}</div>`;
@@ -489,7 +526,7 @@ function render() {
   pa.style.setProperty("--tc", TEAMS[A].color); pa.innerHTML = plate(A, sa, "Radiant");
   pb.style.setProperty("--tc", TEAMS[B].color); pb.innerHTML = plate(B, sb, "Dire");
   fitNames();
-  document.getElementById("gm-fmt").innerHTML = `Группа<b>Bo1</b>`;
+  document.getElementById("gm-fmt").innerHTML = g.po ? `${g.po}<b>Bo3</b>` : `Группа<b>Bo1</b>`;
 
   renderStats();
 
@@ -511,8 +548,11 @@ function render() {
     : !gd ? '<span class="sync-bad">● сервер запущен, данных из Доты пока нет</span>'
     : `<span class="sync-ok">● данные из игры</span> · матч ${gd.match_id || "?"} · ${mm(gd.duration)} · ${gd.radiant_score}:${gd.dire_score}${gd.radiant_win === null ? "" : " · игра окончена"}${GSI.age > 30 ? ` · обновлено ${GSI.age} с назад` : ""}`;
   const sel = document.getElementById("c-match");
-  sel.innerHTML = `<option value="">Авто: ближайший назначенный</option>` + GAMES.map(x =>
-    `<option value="${x.key}" ${x.key === S.match ? "selected" : ""}>${esc(TEAMS[x.a].name)} – ${esc(TEAMS[x.b].name)}${x.time ? " · " + fmtTime(x.time) : ""}${x.win !== null ? " (сыгран)" : ""}</option>`).join("");
+  const opt = x => `<option value="${x.key}" ${x.key === S.match ? "selected" : ""}>${x.po ? x.po + " · " : ""}${esc(TEAMS[x.a].name)} – ${esc(TEAMS[x.b].name)}${x.time ? " · " + fmtTime(x.time) : ""}${x.win !== null ? " (сыгран)" : ""}</option>`;
+  const poList = PO.filter(x => x.a !== null && x.b !== null);
+  sel.innerHTML = `<option value="">Авто: ближайший назначенный</option>` +
+    (poList.length ? `<optgroup label="Плей-офф (Bo3)">${poList.map(opt).join("")}</optgroup>` : "") +
+    `<optgroup label="Группа (Bo1)">${GAMES.map(opt).join("")}</optgroup>`;
   tick();
 }
 /* ===== смена сцен с заставкой ===== */
@@ -710,7 +750,7 @@ setInterval(tick, 1000);
 async function load() {
   try {
     const csv = await (await fetch(`https://docs.google.com/spreadsheets/d/${FORM_SHEET_ID}/gviz/tq?tqx=out:csv&t=${Date.now()}`)).text();
-    if (/^"?Timestamp/i.test(csv.trim())) { GAMES = gamesFromCSV(csv); render(); }
+    if (/^"?Timestamp/i.test(csv.trim())) { GAMES = gamesFromCSV(csv); PO = playoffFromCSV(csv, groupDone() ? standings(GAMES).map(s => s.i) : null); render(); }
   } catch (e) { console.warn("HUD: ответы формы не загрузились", e); }
 }
 load(); setInterval(load, 60e3);
