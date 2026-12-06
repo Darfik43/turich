@@ -521,7 +521,7 @@ function render() {
   document.getElementById("en-table").innerHTML = tableHTML(gTitle);
 
   // поверх игры
-  const plate = (i, sc, side) => `<img src="${LOGO(i)}" alt=""><div class="nm">${esc(TEAMS[i].name)}</div><div class="sc">${sc}</div><div class="side-tag">${side}</div>`;
+  const plate = (i, sc, side) => `<img src="${LOGO(i)}" alt=""><div class="nm">${esc(TEAMS[i].name)}</div><div class="sc">${sc}</div>`;
   const pa = document.getElementById("pl-a"), pb = document.getElementById("pl-b");
   pa.style.setProperty("--tc", TEAMS[A].color); pa.innerHTML = plate(A, sa, "Radiant");
   pb.style.setProperty("--tc", TEAMS[B].color); pb.innerHTML = plate(B, sb, "Dire");
